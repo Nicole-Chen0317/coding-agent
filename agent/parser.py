@@ -1,32 +1,28 @@
-"""模型输出解析：把一次 completion 转成 (文本, 工具调用列表)，并对参数做规范化。"""
+"""模型输出解析：从模型纯文本中提取 <<TOOL>> 工具调用标记。"""
 import json
+import re
+
+TOOL_RE = re.compile(r"<<TOOL>>\s*(.*?)\s*<</TOOL>>", re.DOTALL)
 
 
-def parse_message(message) -> tuple[str | None, list[dict]]:
-    """从 OpenAI 响应 message 中解析文本内容与工具调用。
+def parse_response(text: str) -> tuple[str, list[dict]]:
+    """把模型文本拆成 (纯文本说明, 工具调用列表)。
 
-    工具调用统一整理成可直接回传给 API 的格式：
-    {"id", "type": "function", "function": {"name", "arguments"(json 字符串)}}
+    工具调用统一为 {"name": str, "args": dict}；JSON 非法的标记被跳过，
+    由主循环检测到「有标记但解析不出调用」后提示模型重发。
     """
-    content = message.content
-    calls = []
-    for tc in message.tool_calls or []:
-        calls.append(
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {
-                    "name": tc.function.name,
-                    "arguments": _normalize_arguments(tc.function.arguments),
-                },
-            }
-        )
-    return content, calls
+    calls: list[dict] = []
+    for raw in TOOL_RE.findall(text):
+        try:
+            # strict=False：允许 content 等字符串里出现裸换行/制表符，
+            # 因为模型写多行代码时不会逐行转义 \n。
+            obj = json.loads(raw, strict=False)
+        except json.JSONDecodeError:
+            continue
+        name = obj.get("name")
+        args = obj.get("args", {})
+        if isinstance(name, str) and isinstance(args, dict):
+            calls.append({"name": name, "args": args})
 
-
-def _normalize_arguments(raw: str) -> str:
-    """校验并规范化参数 JSON；非法时原样返回，交由执行器报错并回传给模型。"""
-    try:
-        return json.dumps(json.loads(raw), ensure_ascii=False)
-    except (json.JSONDecodeError, TypeError):
-        return raw
+    prose = TOOL_RE.sub("", text).strip()
+    return prose, calls

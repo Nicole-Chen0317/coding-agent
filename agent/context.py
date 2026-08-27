@@ -17,24 +17,14 @@ class ContextManager:
     def append_user(self, content: str) -> None:
         self.messages.append({"role": "user", "content": content})
 
-    def append_assistant(
-        self, content: str | None, tool_calls: list[dict] | None = None
-    ) -> None:
-        msg: dict = {"role": "assistant", "content": content or ""}
-        if tool_calls:
-            msg["tool_calls"] = tool_calls
-        self.messages.append(msg)
-
-    def append_tool(self, tool_call_id: str, name: str, result: str) -> None:
-        self.messages.append(
-            {"role": "tool", "tool_call_id": tool_call_id, "name": name, "content": result}
-        )
+    def append_assistant(self, content: str) -> None:
+        self.messages.append({"role": "assistant", "content": content})
 
     def get_messages(self) -> list[dict]:
         return self.messages
 
     def prune(self, token_budget: int) -> None:
-        """token 滑窗截断：只裁剪 user/assistant/tool，保留 index 0 的 system 消息。
+        """token 滑窗截断：只裁剪 user/assistant，保留 index 0 的 system 消息。
 
         从最新往旧累加，凑出一段不超过预算的连续尾部；system 永远保留，不参与裁剪。
         """
@@ -51,18 +41,9 @@ class ContextManager:
             kept_reversed.append(msg)
         kept_reversed.reverse()
 
-        # 若截断点恰好把某条 assistant 的 tool_calls 与它的 tool 结果拆开，
-        # 尾部开头会出现孤立的 tool 消息，丢弃它们，避免 API 收到无主的 tool 结果。
-        while kept_reversed and kept_reversed[0].get("role") == "tool":
-            kept_reversed.pop(0)
-
         self.messages = [system] + kept_reversed
 
     @staticmethod
     def _estimate(msg: dict) -> int:
         """粗略 token 估算：中文约 1 字 1 token，这里按字符数/4 做保守估计。"""
-        text = str(msg.get("content", ""))
-        args = ""
-        for tc in msg.get("tool_calls") or []:
-            args += str(tc.get("function", {}).get("arguments", ""))
-        return max(1, (len(text) + len(args)) // 4)
+        return max(1, len(str(msg.get("content", ""))) // 4)
