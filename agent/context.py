@@ -1,5 +1,4 @@
-"""对话历史与上下文管理：维护 OpenAI 格式消息列表，超预算时滑窗截断。"""
-from agent.config import Config
+"""对话历史与上下文管理：维护消息列表，token 滑窗截断时固定保留 system 首条。"""
 
 SYSTEM_PROMPT = (
     "你是一个编程智能体，在一个软件项目的工作目录里工作，"
@@ -11,40 +10,61 @@ SYSTEM_PROMPT = (
 )
 
 
-class Context:
-    """持有对话消息，负责在超出 token 预算时裁剪，始终保留 system 与最近的对话。"""
+class ContextManager:
+    """持有对话消息，负责 token 滑窗截断。
 
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-        self.messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    不变量：self.messages[0] 永远是 system 消息，prune 永远不会删除它。
+    """
 
-    def add_user(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
+    def __init__(self):
+        # system 提示固定放在最头部（index 0），禁止被截断丢弃
+        self.messages: list[dict] = [
+            {"role": "system", "content": SYSTEM_PROMPT}
+        ]
 
-    def add_assistant(self, content: str | None, tool_calls: list[dict] | None) -> None:
+    def append_user(self, content: str) -> None:
+        self.messages.append({"role": "user", "content": content})
+
+    def append_assistant(
+        self, content: str | None, tool_calls: list[dict] | None = None
+    ) -> None:
         msg: dict = {"role": "assistant", "content": content or ""}
         if tool_calls:
             msg["tool_calls"] = tool_calls
         self.messages.append(msg)
 
-    def add_tool(self, tool_call_id: str, name: str, result: str) -> None:
+    def append_tool(self, tool_call_id: str, name: str, result: str) -> None:
         self.messages.append(
             {"role": "tool", "tool_call_id": tool_call_id, "name": name, "content": result}
         )
 
-    def to_openai(self) -> list[dict]:
-        """返回裁剪到 token 预算内的消息列表：保留 system，再从最新往旧取。"""
-        keep = [self.messages[0]]  # system 永不裁掉
-        remaining = self.cfg.max_context_tokens - self._estimate(self.messages[0])
-        picked: list[dict] = []
-        for msg in reversed(self.messages[1:]):
+    def get_messages(self) -> list[dict]:
+        return self.messages
+
+    def prune(self, token_budget: int) -> None:
+        """token 滑窗截断：只裁剪 user/assistant/tool，保留 index 0 的 system 消息。
+
+        从最新往旧累加，凑出一段不超过预算的连续尾部；system 永远保留，不参与裁剪。
+        """
+        system = self.messages[0]
+        tail = self.messages[1:]
+
+        kept_reversed: list[dict] = []
+        remaining = token_budget - self._estimate(system)
+        for msg in reversed(tail):
             cost = self._estimate(msg)
             if cost > remaining:
                 break
             remaining -= cost
-            picked.append(msg)
-        picked.reverse()
-        return keep + picked
+            kept_reversed.append(msg)
+        kept_reversed.reverse()
+
+        # 若截断点恰好把某条 assistant 的 tool_calls 与它的 tool 结果拆开，
+        # 尾部开头会出现孤立的 tool 消息，丢弃它们，避免 API 收到无主的 tool 结果。
+        while kept_reversed and kept_reversed[0].get("role") == "tool":
+            kept_reversed.pop(0)
+
+        self.messages = [system] + kept_reversed
 
     @staticmethod
     def _estimate(msg: dict) -> int:

@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 from agent.config import Config
-from agent.context import Context
+from agent.context import ContextManager
 from agent.llm import LLM
 from agent.loop import AgentLoop
 from agent.tools import ToolExecutor
@@ -28,7 +28,7 @@ def main() -> int:
         print(f"工作目录不存在：{workdir}", file=sys.stderr)
         return 1
 
-    ctx = Context(cfg)
+    ctx = ContextManager()
     llm = LLM(cfg)
     executor = ToolExecutor(cfg, workdir, auto_approve=args.auto)
     loop = AgentLoop(cfg, ctx, llm, executor)

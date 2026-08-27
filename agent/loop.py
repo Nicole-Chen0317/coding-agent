@@ -3,14 +3,14 @@ import json
 import time
 
 from agent.config import Config
-from agent.context import Context
+from agent.context import ContextManager
 from agent.llm import LLM
 from agent.parser import parse_message
 from agent.tools import TOOL_SCHEMAS, ToolExecutor
 
 
 class AgentLoop:
-    def __init__(self, cfg: Config, ctx: Context, llm: LLM, executor: ToolExecutor):
+    def __init__(self, cfg: Config, ctx: ContextManager, llm: LLM, executor: ToolExecutor):
         self.cfg = cfg
         self.ctx = ctx
         self.llm = llm
@@ -27,16 +27,16 @@ class AgentLoop:
 
             # 终止条件 1：模型不再要求调用工具 → 输出最终答案
             if not tool_calls:
-                self.ctx.add_assistant(content, None)
+                self.ctx.append_assistant(content)
                 return content or "（模型未返回内容）"
 
             # 终止条件 2：finish_reason=stop 却仍带工具调用（异常），保守终止
             if finish == "stop":
-                self.ctx.add_assistant(content, None)
+                self.ctx.append_assistant(content)
                 return content or "（完成）"
 
             # 记录助手消息（含工具调用）
-            self.ctx.add_assistant(content, tool_calls)
+            self.ctx.append_assistant(content, tool_calls)
 
             # 逐个执行工具，结果回填为 tool 消息，供模型在下一轮观察
             for tc in tool_calls:
@@ -49,7 +49,7 @@ class AgentLoop:
                     args = {}
                 result = self.executor.execute(name, args)
                 print(f"  [工具] {name}({json.dumps(args, ensure_ascii=False)[:80]})")
-                self.ctx.add_tool(tc["id"], name, result)
+                self.ctx.append_tool(tc["id"], name, result)
 
         # 终止条件 3：超过最大轮次，强制停止，避免无限循环
         return f"（已达最大轮次 {self.cfg.max_turns}，任务可能未完成，请继续下指令）"
@@ -59,7 +59,8 @@ class AgentLoop:
         last: Exception | None = None
         for attempt in range(1, 4):
             try:
-                return self.llm.chat(self.ctx.to_openai(), TOOL_SCHEMAS)
+                self.ctx.prune(self.cfg.max_context_tokens)
+                return self.llm.chat(self.ctx.get_messages(), TOOL_SCHEMAS)
             except Exception as e:
                 last = e
                 wait = 2 ** attempt

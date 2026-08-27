@@ -2,6 +2,8 @@
 import os
 from dataclasses import dataclass
 
+from .system_prompt import SYSTEM_PROMPT
+
 from dotenv import load_dotenv
 
 
