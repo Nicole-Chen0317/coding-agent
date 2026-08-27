@@ -36,7 +36,7 @@ def main() -> int:
     print(f"工作目录：{workdir}\n模型：{cfg.model}\n（输入 /exit 退出）\n")
 
     if args.task:
-        ctx.add_user(args.task)
+        ctx.append_user(args.task)
         return _run_and_print(loop)
 
     while True:
@@ -49,7 +49,7 @@ def main() -> int:
             continue
         if user in ("/exit", "/quit", "exit"):
             break
-        ctx.add_user(user)
+        ctx.append_user(user)
         _run_and_print(loop)
     return 0
 
