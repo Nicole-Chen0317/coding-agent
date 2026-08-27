@@ -1,13 +1,5 @@
 """对话历史与上下文管理：维护消息列表，token 滑窗截断时固定保留 system 首条。"""
-
-SYSTEM_PROMPT = (
-    "你是一个编程智能体，在一个软件项目的工作目录里工作，"
-    "可以调用工具读写文件、列出目录、运行命令，来完成用户的编程任务。\n"
-    "工作准则：\n"
-    "1. 动手前先用 list_dir / read_file 了解现状；修改文件前先读它。\n"
-    "2. 运行命令前想清楚后果，命令在工作目录下执行。\n"
-    "3. 完成用户任务后，用简洁的中文总结你做了什么，之后不要再调用任何工具。"
-)
+from agent.system_prompt import SYSTEM_PROMPT
 
 
 class ContextManager:
