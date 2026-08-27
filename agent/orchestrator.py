@@ -53,6 +53,8 @@ class Orchestrator:
             critic_ctx.append_user(self._critic_material(task, sources, test_output))
             score, review = self._run_critic(critic_ctx)
             print(f"  [Critic] 得分 {score}/10")
+            print("  ── Critic 评审意见 ──")
+            print(review)
 
             # 终止条件 A：质量达标
             if score >= self.cfg.critic_pass_score:
