@@ -1,5 +1,5 @@
 """对话历史与上下文管理：维护消息列表，token 滑窗截断时固定保留 system 首条。"""
-from agent.system_prompt import SYSTEM_PROMPT
+from agent.system_prompt import GENERATOR_PROMPT
 
 
 class ContextManager:
@@ -8,10 +8,12 @@ class ContextManager:
     不变量：self.messages[0] 永远是 system 消息，prune 永远不会删除它。
     """
 
-    def __init__(self):
-        # system 提示固定放在最头部（index 0），禁止被截断丢弃
+    def __init__(self, system_prompt: str | None = None):
+        # system 提示固定放在最头部（index 0），禁止被截断丢弃；
+        # 不同角色注入不同提示（GENERATOR_PROMPT / CRITIC_PROMPT），默认生成侧。
+        prompt = system_prompt if system_prompt is not None else GENERATOR_PROMPT
         self.messages: list[dict] = [
-            {"role": "system", "content": SYSTEM_PROMPT}
+            {"role": "system", "content": prompt}
         ]
 
     def append_user(self, content: str) -> None:

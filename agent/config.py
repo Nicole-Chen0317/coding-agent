@@ -2,8 +2,6 @@
 import os
 from dataclasses import dataclass
 
-from .system_prompt import SYSTEM_PROMPT
-
 from dotenv import load_dotenv
 
 
@@ -12,9 +10,11 @@ class Config:
     api_key: str
     base_url: str
     model: str
-    max_turns: int = 30              # 循环终止条件：最多多少轮模型调用
+    max_turns: int = 30              # 单次 Generator 工具循环的轮次上限
     max_context_tokens: int = 60000  # 上下文 token 预算（触发滑窗截断）
     tool_timeout: int = 120          # 单条命令超时（秒）
+    max_critic_rounds: int = 5       # Generator-Critic 最大迭代轮次（终止条件 B）
+    critic_pass_score: float = 8.5   # Critic 达标分数（终止条件 A）
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -32,4 +32,6 @@ class Config:
             max_turns=int(os.environ.get("AGENT_MAX_TURNS", "30")),
             max_context_tokens=int(os.environ.get("AGENT_MAX_CONTEXT_TOKENS", "60000")),
             tool_timeout=int(os.environ.get("AGENT_TOOL_TIMEOUT", "120")),
+            max_critic_rounds=int(os.environ.get("AGENT_MAX_CRITIC_ROUNDS", "5")),
+            critic_pass_score=float(os.environ.get("AGENT_CRITIC_PASS_SCORE", "8.5")),
         )
