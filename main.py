@@ -8,6 +8,15 @@ from agent.llm import LLM
 from agent.orchestrator import Orchestrator
 
 
+def _clarify_interactive(questions: str) -> str:
+    """交互模式下，把 needs-info 的澄清提问展示给用户并读取补充回答。"""
+    print(f"\n[需要澄清] 智能体提出以下问题：\n{questions}")
+    try:
+        return input("澄清补充 > ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="编程智能体（DeepSeek + Generator-Critic）")
     ap.add_argument("--workdir", default=".", help="agent 的工作目录（读写/命令都在此目录内）")
@@ -27,7 +36,8 @@ def main() -> int:
         return 1
 
     llm = LLM(cfg)
-    orch = Orchestrator(cfg, llm, workdir, auto_approve=args.auto)
+    clarify = None if args.task else _clarify_interactive
+    orch = Orchestrator(cfg, llm, workdir, auto_approve=args.auto, clarify=clarify)
 
     print(f"工作目录：{workdir}\n模型：{cfg.model}\n（输入 /exit 退出）\n")
 

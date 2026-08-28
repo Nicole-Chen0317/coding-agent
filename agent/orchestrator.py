@@ -1,6 +1,12 @@
 """Generator-Critic 双智能体编排：Generator 执行 TDD，Critic 独立评审，迭代直到达标或超轮次。
 
-两套独立上下文：
+流程：
+1. 阶段1 Triage 任务分流（独立上下文）：先判定分类标签；needs-info / ready-for-human / wontfix 都不会进入 TDD；
+2. 阶段3 TDD（独立 gen_ctx）：只有 ready-for-agent 才进入红-绿-重构开发；
+3. 阶段4 Critic 评审（独立 critic_ctx）：只评审、打分，不调用工具。
+
+上下文解耦：
+- triage 用独立上下文，避免「只输出分类」的指令残留在 TDD 上下文里；
 - gen_ctx 加载 GENERATOR_PROMPT，执行任务、工具调用、TDD；
 - critic_ctx 加载 CRITIC_PROMPT，只做评审，永远不调用工具。
 
@@ -20,20 +26,49 @@ from agent.loop import AgentLoop
 from agent.system_prompt import CRITIC_PROMPT, GENERATOR_PROMPT
 from agent.tools import ToolExecutor
 
-SCORE_RE = re.compile(r"综合质量分数[：:]\s*([0-9]+(?:\.[0-9]+)?)")
+# DeepSeek 输出分数的格式多变：有无冒号、是否被 ** 包裹、是否带「/10」后缀、换行位置不定。
+# 主正则用「分数后紧跟 /10」锚定，避免把章节序号等无关数字当成分数；宽松正则做退化兜底。
+SCORE_RE = re.compile(r"综合质量分数[^\d]{0,40}?(\d+(?:\.\d+)?)\s*/\s*10")
+SCORE_RE_LOOSE = re.compile(r"综合质量分数[^\d]{0,40}?(\d+(?:\.\d+)?)")
+LABEL_RE = re.compile(
+    r"任务分类[：:]\s*\*{0,2}(needs-info|ready-for-agent|ready-for-human|wontfix)\*{0,2}"
+)
+MAX_CLARIFY_ROUNDS = 3
+
+LABEL_CN = {
+    "needs-info": "信息不足，需要澄清",
+    "ready-for-agent": "信息完备，可自主开发",
+    "ready-for-human": "需人类决策/超出能力，无法自主完成",
+    "wontfix": "需求不合理/不可实现，拒绝任务",
+}
 
 
 class Orchestrator:
-    def __init__(self, cfg: Config, llm: LLM, workdir: Path, auto_approve: bool = False):
+    def __init__(self, cfg: Config, llm: LLM, workdir: Path, auto_approve: bool = False,
+                 clarify=None):
         self.cfg = cfg
         self.llm = llm
         self.workdir = workdir
         self.executor = ToolExecutor(cfg, workdir, auto_approve=auto_approve)
+        # clarify: callable(questions: str) -> str，交互模式下用于向用户追问澄清；None 表示非交互
+        self.clarify = clarify
 
     def run(self, task: str) -> str:
-        # 生成侧上下文：加载 GENERATOR_PROMPT，执行任务、工具调用、TDD
+        # 阶段1：Triage 任务分流（独立上下文，先判定分类，绝不让 needs-info 流入 TDD/Critic）
+        label, triage_text, resolved_task = self._triage_loop(task)
+
+        if label == "needs-info":
+            return self._info_report(triage_text)
+        if label in ("ready-for-human", "wontfix"):
+            return self._reject_report(label, triage_text)
+
+        # 阶段3：ready-for-agent → TDD + Critic 循环（全新 gen_ctx，避免 triage 指令残留）
         gen_ctx = ContextManager(GENERATOR_PROMPT)
-        gen_ctx.append_user(task)
+        gen_ctx.append_user(resolved_task)
+        gen_ctx.append_user(
+            "分类已完成：任务分类：**ready-for-agent**（信息完备，可自主开发）。"
+            "请进入阶段3 TDD 红-绿-重构开发。"
+        )
         gen_loop = AgentLoop(self.cfg, gen_ctx, self.llm, self.executor)
 
         score, review = 0.0, ""
@@ -50,7 +85,7 @@ class Orchestrator:
 
             print(f"\n===== 第 {rnd} 轮 · Critic 独立评审 =====")
             critic_ctx = ContextManager(CRITIC_PROMPT)
-            critic_ctx.append_user(self._critic_material(task, sources, test_output))
+            critic_ctx.append_user(self._critic_material(resolved_task, sources, test_output))
             score, review = self._run_critic(critic_ctx)
             print(f"  [Critic] 得分 {score}/10")
             print("  ── Critic 评审意见 ──")
@@ -69,6 +104,78 @@ class Orchestrator:
         # 终止条件 B：达到轮次上限
         return self._final_report(
             self.cfg.max_critic_rounds, score, review, sources, test_output, passed=False
+        )
+
+    # ---------- 阶段1 Triage 任务分流 ----------
+    def _triage_loop(self, task: str) -> tuple[str, str, str]:
+        """独立上下文反复判定分类，直到 ready-for-agent，或无法再澄清。
+
+        返回 (label, triage_text, resolved_task)：
+        resolved_task 是补全澄清后的最终需求，用于后续 TDD 上下文。
+        """
+        ctx = ContextManager(GENERATOR_PROMPT)
+        ctx.append_user(task)
+        label, text = self._triage_once(ctx)
+        clarifications: list[str] = []
+
+        rounds = 0
+        while label == "needs-info":
+            if self.clarify is None:
+                return label, text, task
+            rounds += 1
+            if rounds > MAX_CLARIFY_ROUNDS:
+                print("  [Triage] 澄清轮次已达上限，停止追问。")
+                return label, text, task
+            answer = self.clarify(text)
+            if not answer:
+                return label, text, task
+            clarifications.append(answer)
+            ctx.append_user(f"【用户澄清补充】\n{answer}")
+            label, text = self._triage_once(ctx)
+
+        resolved = task
+        if clarifications:
+            resolved = task + "\n\n【用户补充澄清】\n" + "\n".join(f"- {c}" for c in clarifications)
+        return label, text, resolved
+
+    def _triage_once(self, ctx: ContextManager) -> tuple[str, str]:
+        """单次 Triage 判定：要求模型只输出分类标签，不调用工具、不写代码。"""
+        ctx.append_user(
+            "【阶段1：Triage 任务分流】请先完成分类，只输出一行 `任务分类：**xxx**`（四选一），"
+            "并给出理由或澄清提问。本轮不要调用任何工具、不要写代码。"
+        )
+        text = self._chat_with_retry(ctx.get_messages())
+        ctx.append_assistant(text)
+        label = self._parse_label(text)
+        if label is None:
+            # 铁则要求必须输出标签；未输出则提醒一次重试，仍失败则保守按 needs-info 处理
+            ctx.append_user("你未按要求输出 `任务分类：**xxx**` 标签，请重新只输出该标签与理由。")
+            text = self._chat_with_retry(ctx.get_messages())
+            ctx.append_assistant(text)
+            label = self._parse_label(text)
+        if label is None:
+            print("  [警告] 模型未输出合法分类标签，按 needs-info 保守处理。")
+            label = "needs-info"
+        return label, text
+
+    @staticmethod
+    def _parse_label(text: str) -> str | None:
+        m = LABEL_RE.search(text)
+        return m.group(1) if m else None
+
+    def _info_report(self, text: str) -> str:
+        return (
+            "===== Triage 结果：needs-info（信息不足，需澄清）=====\n"
+            "智能体判定当前任务信息不足，未进入 TDD 开发。请补充以下信息后重新提交任务：\n\n"
+            f"{text}\n\n"
+            "（已停止，不进入 TDD / Critic 评审）"
+        )
+
+    def _reject_report(self, label: str, text: str) -> str:
+        return (
+            f"===== Triage 结果：{label}（{LABEL_CN.get(label, label)}）=====\n"
+            f"{text}\n\n"
+            "（已停止，不进入 TDD / Critic 评审）"
         )
 
     # ---------- 产物收集 ----------
@@ -130,8 +237,20 @@ class Orchestrator:
         """调用一次模型得到评审，解析分数。Critic 不调用任何工具。"""
         text = self._chat_with_retry(critic_ctx.get_messages())
         critic_ctx.append_assistant(text)
-        m = SCORE_RE.search(text)
-        return (float(m.group(1)) if m else 0.0), text
+        return self._parse_score(text), text
+
+    @staticmethod
+    def _parse_score(text: str) -> float:
+        """解析 Critic 综合质量分数。
+
+        优先用「分数紧跟 /10」锚定，找不到 /10 再退化为就近取数；
+        解析结果落在 [0,10] 之外视为无效，返回 0.0（宁可保守，不误判达标）。
+        """
+        m = SCORE_RE.search(text) or SCORE_RE_LOOSE.search(text)
+        if not m:
+            return 0.0
+        score = float(m.group(1))
+        return score if 0.0 <= score <= 10.0 else 0.0
 
     def _chat_with_retry(self, messages: list[dict]) -> str:
         """错误处理：API 调用失败时指数退避重试，连续失败才抛出。"""
