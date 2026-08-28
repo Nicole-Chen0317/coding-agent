@@ -36,7 +36,7 @@ def main() -> int:
         return 1
 
     llm = LLM(cfg)
-    clarify = None if args.task else _clarify_interactive
+    clarify = _clarify_interactive
     orch = Orchestrator(cfg, llm, workdir, auto_approve=args.auto, clarify=clarify)
 
     print(f"工作目录：{workdir}\n模型：{cfg.model}\n（输入 /exit 退出）\n")
