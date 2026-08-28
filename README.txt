@@ -1,7 +1,7 @@
 编程智能体（coding agent）—— 南京大学软件工程专业推免项目
 
 一、Git 仓库地址
-（待填：题目发布后新建的公开仓库地址）
+https://github.com/Nicole-Chen0317/coding-agent
 
 二、如何运行
 1. 环境：Python 3.10+；安装依赖：pip install -r requirements.txt
