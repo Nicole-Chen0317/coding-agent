@@ -1,10 +1,6 @@
 # 编程智能体 · Coding Agent
 
-> 南京大学软件工程专业推免项目 —— 个人独立设计实现的本地编程智能体
-
-一个通过与 LLM 交互、自主读写文件、执行命令来完成编程任务的命令行智能体（类似简化的 Claude Code / Codex / OpenCode）。**完全自研**，未使用任何 agent 框架或 SDK，仅调用模型厂商的 OpenAI 兼容 API。
-
-📦 仓库地址：https://github.com/Nicole-Chen0317/coding-agent
+> 一个通过与 LLM 交互、自主读写文件、执行命令来完成编程任务的命令行智能体
 
 ## ✨ 特色功能
 
