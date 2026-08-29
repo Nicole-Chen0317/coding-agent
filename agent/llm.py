@@ -69,12 +69,15 @@ class LLM:
         self._client = OpenAI(api_key=cfg.api_key, base_url=cfg.base_url)
         self.model = cfg.model
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None):
+    def chat(self, messages: list[dict], tools: list[dict] | None = None, temperature: float | None = None):
         """调用 DeepSeek（OpenAI 兼容）。tools 非空时走原生 tool_calls，否则纯文本。
 
         Generator 主循环传 tools；Triage / Critic 不传，保证它们永远无法调用工具。
+        temperature 用于 Critic 低温评审；None 表示用服务端默认值。
         """
         kwargs: dict = {"model": self.model, "messages": messages}
         if tools:
             kwargs["tools"] = tools
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         return self._client.chat.completions.create(**kwargs)

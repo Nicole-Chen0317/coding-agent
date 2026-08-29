@@ -15,6 +15,7 @@ class Config:
     tool_timeout: int = 120          # 单条命令超时（秒）
     max_critic_rounds: int = 5       # Generator-Critic 最大迭代轮次（终止条件 B）
     critic_pass_score: float = 8.5   # Critic 达标分数（终止条件 A）
+    critic_temperature: float = 0.0  # Critic 评审温度（低温提高打分稳定性）
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -34,4 +35,5 @@ class Config:
             tool_timeout=int(os.environ.get("AGENT_TOOL_TIMEOUT", "120")),
             max_critic_rounds=int(os.environ.get("AGENT_MAX_CRITIC_ROUNDS", "5")),
             critic_pass_score=float(os.environ.get("AGENT_CRITIC_PASS_SCORE", "8.5")),
+            critic_temperature=float(os.environ.get("AGENT_CRITIC_TEMPERATURE", "0.0")),
         )

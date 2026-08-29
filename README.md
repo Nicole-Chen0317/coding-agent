@@ -105,6 +105,7 @@ python -m pytest tests/ -q    # 28 passed
 | `AGENT_TOOL_TIMEOUT` | `120` | 单条命令超时（秒） |
 | `AGENT_MAX_CRITIC_ROUNDS` | `5` | Critic 迭代轮次上限 |
 | `AGENT_CRITIC_PASS_SCORE` | `8.5` | Critic 达标分数 |
+| `AGENT_CRITIC_TEMPERATURE` | `0.0` | Critic 评审温度（低温提高打分稳定性） |
 
 ## 📋 技术栈
 

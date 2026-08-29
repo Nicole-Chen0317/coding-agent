@@ -26,9 +26,10 @@ from agent.loop import AgentLoop
 from agent.system_prompt import CRITIC_PROMPT, GENERATOR_PROMPT
 from agent.tools import ToolExecutor
 
-# DeepSeek 输出分数的格式多变：有无冒号、是否被 ** 包裹、是否带「/10」后缀、换行位置不定。
-# 主正则用「分数后紧跟 /10」锚定，避免把章节序号等无关数字当成分数；宽松正则做退化兜底。
-SCORE_RE = re.compile(r"综合质量分数[^\d]{0,40}?(\d+(?:\.\d+)?)\s*/\s*10")
+# Critic 按五个维度各打 0-10 分，外层取平均作为综合分。
+# 维度名必须与 CRITIC_PROMPT 要求输出的维度字面完全一致，正则靠它锚定分数。
+CRITIC_DIMENSIONS = ("逻辑正确性", "边界覆盖", "测试质量", "需求符合度", "可读性")
+# 兜底：模型若仍输出旧的「综合质量分数：X/10」单分，也能解析。
 SCORE_RE_LOOSE = re.compile(r"综合质量分数[^\d]{0,40}?(\d+(?:\.\d+)?)")
 LABEL_RE = re.compile(
     r"任务分类[：:]\s*\*{0,2}(needs-info|ready-for-agent|ready-for-human|wontfix)\*{0,2}"
@@ -234,30 +235,43 @@ class Orchestrator:
         return "\n\n".join(parts)
 
     def _run_critic(self, critic_ctx: ContextManager) -> tuple[float, str]:
-        """调用一次模型得到评审，解析分数。Critic 不调用任何工具。"""
-        text = self._chat_with_retry(critic_ctx.get_messages())
+        """调用一次模型得到评审，解析分数。Critic 不调用任何工具，且用低温提高打分稳定性。"""
+        text = self._chat_with_retry(
+            critic_ctx.get_messages(), temperature=self.cfg.critic_temperature
+        )
         critic_ctx.append_assistant(text)
         return self._parse_score(text), text
 
     @staticmethod
     def _parse_score(text: str) -> float:
-        """解析 Critic 综合质量分数。
+        """解析 Critic 评分：优先取五个维度的平均，其次退化为旧的综合单分，最后返回 0.0。
 
-        优先用「分数紧跟 /10」锚定，找不到 /10 再退化为就近取数；
-        解析结果落在 [0,10] 之外视为无效，返回 0.0（宁可保守，不误判达标）。
+        每个维度分需落在 [0,10]，越界或缺失的维度跳过；
+        一个维度都没解析出来则回退单分正则，仍失败返回 0.0（宁可保守，不误判达标）。
         """
-        m = SCORE_RE.search(text) or SCORE_RE_LOOSE.search(text)
-        if not m:
-            return 0.0
-        score = float(m.group(1))
-        return score if 0.0 <= score <= 10.0 else 0.0
+        scores: list[float] = []
+        for dim in CRITIC_DIMENSIONS:
+            m = re.search(rf"{dim}[：:]\s*(\d+(?:\.\d+)?)", text)
+            if not m:
+                continue
+            s = float(m.group(1))
+            if 0.0 <= s <= 10.0:
+                scores.append(s)
+        if scores:
+            return round(sum(scores) / len(scores), 2)
 
-    def _chat_with_retry(self, messages: list[dict]) -> str:
+        m = SCORE_RE_LOOSE.search(text)
+        if m:
+            s = float(m.group(1))
+            return s if 0.0 <= s <= 10.0 else 0.0
+        return 0.0
+
+    def _chat_with_retry(self, messages: list[dict], temperature: float | None = None) -> str:
         """错误处理：API 调用失败时指数退避重试，连续失败才抛出。"""
         last: Exception | None = None
         for attempt in range(1, 4):
             try:
-                resp = self.llm.chat(messages)
+                resp = self.llm.chat(messages, temperature=temperature)
                 return resp.choices[0].message.content or ""
             except Exception as e:
                 last = e
