@@ -1,7 +1,7 @@
 """本地工具执行：read_file / write_file / run_shell，在工作目录内本地执行。
 
-工具集合由 system 提示用 <<TOOL>> 标记描述，本模块只负责真正落地执行，
-并把结果以文本形式返回给上层（不通过 OpenAI 原生 tool_calls 声明工具）。
+工具集合由 agent/llm.py 的 TOOLS schema 通过原生 tool_calls 声明，本模块只负责
+真正落地执行，并把结果以文本形式返回给上层（以 role:"tool" 消息回填）。
 """
 import subprocess
 from pathlib import Path

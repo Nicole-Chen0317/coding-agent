@@ -4,8 +4,8 @@
 
 ## ✨ 特色功能
 
-- **完全自研的 agent 闭环** —— 上下文管理、工具执行、输出解析、循环终止、错误处理全部自行编写，未依赖 LangChain / LlamaIndex / AutoGen 等任何 agent 框架或 SDK。
-- **`<<TOOL>>` 文本标记工具协议** —— 模型通过文本标记声明工具调用，外层解析后本地执行，不依赖原生 `tool_calls`。
+- **完全自研的 agent 闭环** —— 上下文管理、工具执行、循环终止、错误处理全部自行编写，未依赖 LangChain / LlamaIndex / AutoGen 等任何 agent 框架或 SDK。
+- **原生 tool_calls 工具调用** —— 通过 OpenAI 兼容的原生 function calling 声明 `read_file` / `write_file` / `run_shell` 三个工具，由外层本地执行并把真实结果（stdout/stderr/退出码）回填给模型。
 - **Generator-Critic 双智能体编排** —— Generator 执行 TDD 开发，Critic 以独立上下文评审打分，迭代直到达标或超轮次。
 - **Triage 任务分流** —— 任务先经四分类标签（`needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`）分流：信息不足主动澄清、不可做明确拒绝，只有 `ready-for-agent` 才进入开发。
 - **TDD 红-绿-重构** —— 先写测试、再实现、再重构，以 pytest 作为权威验收。
@@ -43,8 +43,10 @@ python main.py --workdir 目录 --auto # 指定工作目录并自动批准写操
 ## 🔄 工作流程
 
 1. **Triage 任务分流**（独立上下文）—— 先判定任务分类：`needs-info` 主动澄清（最多 3 轮）、`ready-for-human` / `wontfix` 明确拒绝，均不进入开发。
-2. **Generator 执行 TDD**（独立 `gen_ctx`）—— 只有 `ready-for-agent` 才进入红-绿-重构开发，通过 `<<TOOL>>` 标记调用 `read_file` / `write_file` / `run_shell`。
+2. **Generator 执行 TDD**（独立 `gen_ctx`）—— 只有 `ready-for-agent` 才进入红-绿-重构开发，通过原生 `tool_calls` 调用 `read_file` / `write_file` / `run_shell`。
 3. **Critic 独立评审**（独立 `critic_ctx`）—— 只评审、打分（0–10），不调用工具；得分 ≥ 8.5 达标，否则把缺陷清单回喂 Generator 进入下一轮，最多迭代 5 轮。
+
+> 工具只注入给 Generator 主循环；Triage / Critic 上下文不传 `tools`，因此物理上无法调用工具。
 
 ## 🏗️ 架构
 
@@ -53,13 +55,14 @@ coding-agent/
 ├── main.py                 # CLI 入口（argparse）
 ├── agent/
 │   ├── config.py           # 配置加载（环境变量 / .env）
-│   ├── llm.py              # 模型调用层（DeepSeek，OpenAI 兼容）
+│   ├── llm.py              # 模型调用层（DeepSeek，OpenAI 兼容）+ 工具 schema
 │   ├── context.py          # 上下文管理（token 预算 + 滑窗截断）
-│   ├── parser.py           # <<TOOL>> 输出解析
 │   ├── tools.py            # 本地工具执行（read_file / write_file / run_shell）
-│   ├── loop.py             # 主循环（思考—行动—观察）
+│   ├── loop.py             # 主循环（tool_calls → 执行 → 回填 → 再调模型）
 │   ├── orchestrator.py     # Generator-Critic + Triage 编排
 │   └── system_prompt.py    # Generator / Critic 系统提示
+├── tests/                  # 单元测试（无需 API key）
+├── conftest.py             # pytest 路径引导
 ├── requirements.txt
 ├── .env.example
 └── README.md
@@ -67,11 +70,26 @@ coding-agent/
 
 | 模块 | 职责 |
 | --- | --- |
+| `llm.py` | 模型调用层；定义 `TOOLS` schema，`tools` 非空时走原生 tool_calls |
 | `context.py` | 上下文管理与 token 预算；滑窗截断，system 首条永不裁剪 |
 | `tools.py` | 本地工具执行；路径越界拦截、写操作人工确认 |
-| `parser.py` | 解析模型输出中的 `<<TOOL>>` 标记 |
-| `loop.py` | 主循环：解析标记 → 执行 → 回填 → 再调模型 |
+| `loop.py` | 主循环：执行 `tool_calls` → 结果以 `role:"tool"` 回填 → 再调模型 |
 | `orchestrator.py` | Generator-Critic 迭代 + Triage 分流 |
+
+## 🧪 测试
+
+```bash
+python -m pytest tests/ -q    # 28 passed
+```
+
+测试不依赖网络与 API key，覆盖：
+
+- `test_tools.py`：工具落地、路径越界拦截、人工确认
+- `test_context.py`：system 保留、滑窗截断、tool 消息
+- `test_orchestrator.py`：triage 标签 / critic 分数解析
+- `test_loop.py`：用假 LLM 验证原生 tool_calls 主循环（执行、回填、终止）
+
+> 运行测试需要 `pytest`：`pip install pytest`。
 
 ## ⚙️ 配置项
 
@@ -90,6 +108,7 @@ coding-agent/
 
 ## 📋 技术栈
 
-- **模型**：DeepSeek（`deepseek-chat`），OpenAI 兼容网关
+- **模型**：DeepSeek（`deepseek-chat`），OpenAI 兼容网关（原生 tool_calls）
 - **语言**：Python 3.10+
 - **依赖**：`openai`（API 客户端）、`python-dotenv`（读取 `.env`）
+- **测试**：`pytest`

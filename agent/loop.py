@@ -1,11 +1,10 @@
-"""主循环：解析 <<TOOL>> 标记 → 本地执行 → 结果回填 → 再调模型，实现终止条件与错误处理。"""
+"""主循环：模型原生 tool_calls → 本地执行 → 结果回填 → 再调模型，实现终止条件与错误处理。"""
 import json
 import time
 
 from agent.config import Config
 from agent.context import ContextManager
-from agent.llm import LLM
-from agent.parser import parse_response
+from agent.llm import TOOLS, LLM
 from agent.tools import ToolExecutor
 
 
@@ -19,45 +18,58 @@ class AgentLoop:
     def run(self) -> str:
         """驱动「思考—行动—观察」循环，直到满足终止条件，返回最终回答文本。"""
         for turn in range(1, self.cfg.max_turns + 1):
-            text = self._call_with_retry()
-            prose, calls = parse_response(text)
+            msg = self._call_with_retry()
 
-            # 没有可执行工具：要么是最终回答，要么是标记格式错误
-            if not calls:
-                if "<<TOOL>>" in text:
-                    # 模型想调工具但 JSON 解析失败 → 回传提示，不视为终止
-                    self.ctx.append_assistant(text)
-                    self.ctx.append_user(
-                        "⚠️ 你的 <<TOOL>> 标记内 JSON 无法解析，"
-                        "请严格按规范重新输出工具调用，或直接给出最终回答。"
-                    )
-                    continue
-                # 终止条件 1：模型不再调用工具 → 输出最终回答
-                self.ctx.append_assistant(text)
-                return text
+            # 终止条件 1：模型不再调用工具 → 输出最终回答
+            if not msg.tool_calls:
+                content = msg.content or ""
+                self.ctx.append_assistant(content)
+                return content
 
-            # 记录助手文本，逐个执行工具，结果回填给模型观察
-            self.ctx.append_assistant(text)
-            results = []
-            for c in calls:
-                result = self.executor.execute(c["name"], c["args"])
-                print(f"  [工具] {c['name']}({json.dumps(c['args'], ensure_ascii=False)[:80]})")
-                results.append(
-                    f"{c['name']}({json.dumps(c['args'], ensure_ascii=False)}):\n{result}"
-                )
-            self.ctx.append_user("[工具执行结果]\n" + "\n\n".join(results))
+            # 记录 assistant 的 tool_calls 消息，逐个执行工具，结果以 role:"tool" 回填
+            self.ctx.messages.append(self._to_message_dict(msg))
+            for tc in msg.tool_calls:
+                args = self._parse_args(tc.function.arguments)
+                result = self.executor.execute(tc.function.name, args)
+                print(f"  [工具] {tc.function.name}({json.dumps(args, ensure_ascii=False)[:80]})")
+                self.ctx.append_tool(tc.id, result)
 
         # 终止条件 2：超过最大轮次，强制停止，避免死循环
         return f"（已达最大轮次 {self.cfg.max_turns}，任务可能未完成，请继续下指令）"
 
-    def _call_with_retry(self) -> str:
-        """错误处理：API 调用失败时指数退避重试，连续失败才抛出。"""
+    @staticmethod
+    def _to_message_dict(msg) -> dict:
+        """把 API 返回的 message 转成可回填上下文的 dict（含 tool_calls）。"""
+        return {
+            "role": "assistant",
+            "content": msg.content or "",
+            "tool_calls": [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+                }
+                for tc in msg.tool_calls
+            ],
+        }
+
+    @staticmethod
+    def _parse_args(arguments: str) -> dict:
+        """把 tool_call 的 arguments（JSON 字符串）解析成 dict，非法时退化为空。"""
+        try:
+            args = json.loads(arguments or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        return args if isinstance(args, dict) else {}
+
+    def _call_with_retry(self):
+        """错误处理：API 调用失败时指数退避重试，连续失败才抛出。返回 message 对象。"""
         last: Exception | None = None
         for attempt in range(1, 4):
             try:
                 self.ctx.prune(self.cfg.max_context_tokens)
-                resp = self.llm.chat(self.ctx.get_messages())
-                return resp.choices[0].message.content or ""
+                resp = self.llm.chat(self.ctx.get_messages(), tools=TOOLS)
+                return resp.choices[0].message
             except Exception as e:
                 last = e
                 wait = 2 ** attempt

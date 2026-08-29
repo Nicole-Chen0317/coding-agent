@@ -22,6 +22,11 @@ class ContextManager:
     def append_assistant(self, content: str) -> None:
         self.messages.append({"role": "assistant", "content": content})
 
+    def append_tool(self, tool_call_id: str, content: str) -> None:
+        self.messages.append(
+            {"role": "tool", "tool_call_id": tool_call_id, "content": content}
+        )
+
     def get_messages(self) -> list[dict]:
         return self.messages
 
@@ -47,5 +52,11 @@ class ContextManager:
 
     @staticmethod
     def _estimate(msg: dict) -> int:
-        """粗略 token 估算：中文约 1 字 1 token，这里按字符数/4 做保守估计。"""
-        return max(1, len(str(msg.get("content", ""))) // 4)
+        """粗略 token 估算：中文约 1 字 1 token，这里按字符数/4 做保守估计。
+
+        tool_calls 的参数不落在 content 字段，单独累计，避免滑窗低估。
+        """
+        n = len(str(msg.get("content", "")))
+        for tc in msg.get("tool_calls", []):
+            n += len(str(tc.get("function", {}).get("arguments", "")))
+        return max(1, n // 4)
